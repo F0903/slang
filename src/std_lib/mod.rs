@@ -26,9 +26,9 @@ macro_rules! native_functions {
 }
 
 pub fn init(vm: &mut Vm) {
-    let print_funcs = print::setup();
-    vm.register_native_functions(print_funcs);
+	let print_funcs = print::setup();
+	vm.register_native_functions(print_funcs);
 
-    let time_funcs = time::setup();
-    vm.register_native_functions(time_funcs);
+	let time_funcs = time::setup();
+	vm.register_native_functions(time_funcs);
 }
