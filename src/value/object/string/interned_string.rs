@@ -41,7 +41,8 @@ impl InternedString {
 
     #[inline]
     pub const fn as_str(&self) -> &str {
-        self.char_buf.as_str()
+    	// SAFETY: valid UTF-8 is not guaranteed at this point and should be investigated in the future
+    	unsafe { self.char_buf.as_str() }
     }
 
     #[inline]

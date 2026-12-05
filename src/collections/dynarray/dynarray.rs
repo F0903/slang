@@ -1,14 +1,11 @@
-use std::{fmt::Debug, mem::MaybeUninit, ptr::NonNull};
+use std::{alloc::{Allocator, Global, Layout}, fmt::Debug, mem::MaybeUninit, ptr::NonNull};
 
 use crate::{
-    collections::DynArrayIter,
-    dbg_println,
-    hashing::{GlobalHashMethod, HashMethod, Hashable},
-    memory::GC,
+    collections::DynArrayIter, dbg_println, hashing::{GlobalHashMethod, HashMethod, Hashable}, memory::{GC, Gc},
 };
 
 #[derive(Debug)]
-pub struct DynArray<T>
+pub struct DynArray<T, A: Allocator = Global>
 where
     T: Debug,
 {
@@ -16,11 +13,10 @@ where
     count: usize,
     capacity: usize,
     init_value: Option<T>,
+    alloc: A
 }
 
-impl<T> Default for DynArray<T>
-where
-    T: Debug,
+impl<T: Debug> Default for DynArray<T, Global>
 {
     fn default() -> Self {
         Self {
@@ -28,30 +24,85 @@ where
             count: 0,
             capacity: 0,
             init_value: None,
+            alloc: Global
         }
     }
 }
 
-/// SAFETY: This is a simple "dynamic array" with minimal safety. It is up to the user to ensure that the data inside is initialized and valid for reading.
+impl<T: Debug> DynArray<T, Global> {
+	pub const fn new() -> Self {
+		Self::new_in(Global)
+	}
+
+	pub fn new_with_cap(cap: usize) -> Self {
+		Self::new_in_with_cap(cap, Global)
+	}
+
+	pub const fn new_with_init(init_value: T) -> Self {
+    	Self::new_in_with_init(init_value, Global)
+    }
+
+    pub fn new_with_cap_and_init(cap: usize, init_value: T) -> Self {
+    	Self::new_in_with_cap_and_init(cap, init_value, Global)
+    }
+}
+
 #[allow(dead_code)]
-impl<T> DynArray<T>
+impl<T: Debug> DynArray<T, &Gc>
+{
+	pub const fn new_gc() -> Self {
+		Self::new_in(&GC)
+	}
+
+	pub fn new_gc_with_cap(cap: usize) -> Self {
+		Self::new_in_with_cap(cap, &GC)
+    }
+
+    pub const fn new_gc_with_init(init_value: T) -> Self {
+    	Self::new_in_with_init(init_value, &GC)
+    }
+
+    pub fn new_gc_with_cap_and_init(cap: usize, init_value: T) -> Self {
+    	Self::new_in_with_cap_and_init(cap, init_value, &GC)
+    }
+}
+
+/// SAFETY: This is a simple "dynamic array" with minimal safety. It is up to the user to ensure that the data inside is initialized and valid for reading.
+impl<T, A: Allocator> DynArray<T, A>
 where
     T: Debug,
 {
-    pub const fn new() -> Self {
+	pub const fn new_in(alloc: A) -> Self {
+		Self {
+   			data: None,
+            count: 0,
+            capacity: 0,
+            init_value: None,
+            alloc: alloc,
+		}
+	}
+
+	pub fn new_in_with_cap(cap: usize, alloc: A) -> Self {
+        let mut me = Self::new_in(alloc);
+        if cap > 0 {
+            me.grow_array_to(cap);
+        }
+        me
+    }
+
+    pub const fn new_in_with_init(init_value: T, alloc: A) -> Self {
         Self {
             data: None,
             count: 0,
             capacity: 0,
-            init_value: None,
+            init_value: Some(init_value),
+            alloc
         }
     }
 
-    pub fn new_with_cap(cap: usize) -> Self {
-        let mut me = Self::new();
-        if cap > 0 {
-            me.grow_array_to(cap);
-        }
+    pub fn new_in_with_cap_and_init(cap: usize, init_value: T, alloc: A) -> Self {
+        let mut me = Self::new_in_with_init(init_value, alloc);
+        me.grow_array_to(cap);
         me
     }
 
@@ -86,6 +137,7 @@ where
         self.grow_array_to(self.next_growth_capacity())
     }
 
+    // Insert val at the specified index.
     pub fn insert(&mut self, index: usize, val: T) {
         if self.capacity < index + 1 {
             self.grow_array_to(index + 1);
@@ -136,7 +188,7 @@ where
         }
     }
 
-    pub fn push_array(&mut self, other: &DynArray<T>) {
+    pub fn push_array(&mut self, other: &DynArray<T, A>) {
         if let Some(other_data) = other.data {
             self.push_ptr(other_data.as_ptr(), other.count)
         }
@@ -211,6 +263,7 @@ where
     }
 
     /// Gets a mutable reference to the value at the given index within the element count of the array.
+    #[allow(dead_code)]
     pub fn get_mut(&mut self, index: usize) -> &mut T {
         debug_assert!(
             index < self.count,
@@ -281,22 +334,65 @@ where
         }
     }
 
-    fn grow_array_to(&mut self, to: usize) {
-        let old_cap = self.capacity;
-        self.capacity = to;
-        let data = GC.reallocate::<T>(
-            self.data.map(|x| x.as_ptr()).unwrap_or_default().cast(),
-            old_cap,
-            self.capacity,
-        );
+    fn realloc(&mut self, to: usize) {
+    	let old_cap = self.capacity;
+	    let old_layout = Layout::array::<T>(old_cap).unwrap();
 
-        if to > 0 {
-            // SAFETY: we know data is valid here, since we just reallocated it.
-            let nn: NonNull<T> = unsafe { NonNull::new_unchecked(data.cast()) };
-            self.data = Some(nn);
-        } else {
-            self.data = None;
+     	let new_cap = to;
+	    let new_layout = Layout::array::<T>(new_cap).unwrap();
+
+		let data = self.data;
+
+	    if new_cap == 0 {
+			// If new_cap is 0, treat it as a dealloc operation.
+
+			if let Some(ptr) = data {
+				// SAFETY: ptr is guaranteed to be allocated via the same allocator, and the layout is guaranteed to be correct.
+	            unsafe {
+	                self.alloc.deallocate(ptr.cast(), old_layout);
+	            }
+	        }
+			self.data = None;
+			self.capacity = 0;
             return;
+	    }
+
+	    let ptr = if let Some(ptr) = data {
+			ptr
+	    } else {
+			// If data is null, allocate new block for it.
+
+			let block = self.alloc.allocate(new_layout).expect("Unable to allocate memory!");
+			self.data = Some(block.cast());
+			self.capacity = new_cap;
+			return;
+		};
+
+
+	   let block = if new_cap > old_cap {
+	        // SAFETY: we just checked that ptr is not null, so we can safely grow it.
+	        let block = unsafe {
+	            self.alloc.grow(ptr.cast(), old_layout, new_layout)
+	                .expect("Unable to allocate memory!")
+	        };
+	        block
+	    } else {
+	        // SAFETY: we just checked that ptr is not null, so we can safely shrink it.
+	        let block = unsafe {
+	            self.alloc.shrink(ptr.cast(), old_layout, new_layout)
+	                .unwrap()
+	        };
+	        block
+	    };
+		self.data = Some(block.cast());
+		self.capacity = new_cap;
+    }
+
+    fn grow_array_to(&mut self, to: usize) {
+    	let old_cap = self.capacity;
+        self.realloc(to);
+        if to == 0 {
+        	return;
         }
 
         // Copy init value to each new slot
@@ -379,35 +475,14 @@ where
     }
 }
 
-impl<T> DynArray<T>
-where
-    T: Debug + Clone,
-{
-    pub const fn new_with_init(init_value: T) -> Self {
-        Self {
-            data: None,
-            count: 0,
-            capacity: 0,
-            init_value: Some(init_value),
-        }
-    }
 
-    pub fn new_with_cap_and_init(cap: usize, init_value: T) -> Self {
-        let mut me = Self::new_with_init(init_value);
-        me.grow_array_to(cap);
-        me
-    }
-}
-
-impl<T> Clone for DynArray<T>
-where
-    T: Debug + Clone,
+impl<T: Debug + Clone, A: Allocator + Clone> Clone for DynArray<T, A>
 {
     fn clone(&self) -> Self {
         let mut new_array = if let Some(init) = &self.init_value {
-            Self::new_with_cap_and_init(self.count, init.clone())
+            Self::new_in_with_cap_and_init(self.count, init.clone(), self.alloc.clone())
         } else {
-            Self::new_with_cap(self.count)
+            Self::new_in_with_cap(self.count, self.alloc.clone())
         };
 
         if let None = self.data {
@@ -442,31 +517,30 @@ impl DynArray<u8> {
     }
 
     pub fn from_str(str: &str) -> Self {
-        let mut me = Self::new_with_cap(str.len());
+        let mut me = Self::new_in_with_cap(str.len(), Global);
         me.push_ptr(str.as_ptr(), str.len());
         me
     }
 
-    pub const fn as_str(&self) -> &str {
-        if let Some(data) = self.data {
-            // SAFETY: we just checked that data is valid
-            unsafe { std::str::from_raw_parts(data.as_ptr(), self.count) }
-        } else {
-            ""
-        }
+    pub const unsafe fn as_str(&self) -> &str {
+        let bytes = self.as_bytes();
+        unsafe { str::from_utf8_unchecked(bytes) }
+    }
+
+    const fn as_bytes(&self) -> &[u8] {
+    	if let Some(data) = self.data{
+    		// SAFETY: data is always guaranteed to be non-null and aligned.
+     		unsafe {std::slice::from_raw_parts(data.as_ptr(), self.count) }
+    	} else {
+     		&[]
+     	}
     }
 }
 
 impl Hashable for DynArray<u8> {
     fn get_hash(&self) -> u32 {
-        if let Some(data) = self.data {
-            // SAFETY: we just checked that data is valid
-            unsafe {
-                GlobalHashMethod::hash(std::slice::from_raw_parts_mut(data.as_ptr(), self.count))
-            }
-        } else {
-            0
-        }
+       	let bytes = self.as_bytes();
+        GlobalHashMethod::hash(bytes)
     }
 }
 
@@ -476,15 +550,15 @@ impl PartialEq for DynArray<u8> {
     }
 }
 
-impl<T: std::fmt::Debug> Drop for DynArray<T> {
+impl<T: std::fmt::Debug, A: Allocator> Drop for DynArray<T, A> {
     fn drop(&mut self) {
-        if self.data.is_none() {
-            return;
-        }
-        // SAFETY: we can unwrap here, since the above statement guarantees that we have data at this point.
-        let data = unsafe { self.data.unwrap_unchecked() };
+        let data = if let Some(data) = self.data {
+        	data
+        } else {
+        	return;
+        };
 
-        dbg_println!("DEBUG DYNARRAY DROP: {:?}", self.data);
+        dbg_println!("DEBUG DYNARRAY DROP: {:?}", data);
 
         if self.init_value.is_some() {
             // SAFETY: self.as_mut_slice() will return an empty slice if data is none or count is 0, so this is guaranteed to be safe.
@@ -501,8 +575,10 @@ impl<T: std::fmt::Debug> Drop for DynArray<T> {
             }
         }
 
-        // Dealloc the data.
-        GC.reallocate::<T>(data.as_ptr().cast(), self.capacity, 0);
+        // SAFETY: data is guaranteed to be valid at this point.
+        unsafe {
+        	self.alloc.deallocate(data.cast(), Layout::array::<T>(self.capacity).expect("Unable to create layout for DynArray data!"));
+        }
 
         self.data = None;
         self.capacity = 0;
@@ -520,4 +596,91 @@ where
     fn into_iter(self) -> Self::IntoIter {
         DynArrayIter::new(self)
     }
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn test_push() {
+		let mut vec = DynArray::new();
+		vec.push("hello");
+		vec.push("world");
+
+		assert_eq!(vec.get(0), &"hello");
+		assert_eq!(vec.get(1), &"world");
+	}
+
+	#[test]
+	fn test_pop() {
+		let mut vec = DynArray::new();
+		vec.push("hello");
+		vec.push("world");
+
+		let last = vec.pop();
+		assert_eq!(last, "world");
+
+		vec.push("everyone");
+
+		assert_eq!(vec.get(0), &"hello");
+		assert_eq!(vec.get(1), &"everyone");
+	}
+
+	#[test]
+	fn test_insert() {
+		let mut vec = DynArray::new();
+		vec.push("hello");
+		vec.push("world");
+
+		vec.insert(1, "dear");
+
+		assert_eq!(vec.get(0), &"hello");
+		assert_eq!(vec.get(1), &"dear");
+		assert_eq!(vec.get(2), &"world");
+	}
+
+	#[test]
+	fn test_remove_at() {
+		let mut vec = DynArray::new();
+		vec.push("hello");
+		vec.push("world");
+
+		vec.remove_at(1);
+
+		vec.push("mom");
+
+		assert_eq!(vec.get(0), &"hello");
+		assert_eq!(vec.get(1), &"mom");
+	}
+
+	#[test]
+	fn test_remove_predicate() -> Result<(), Box<dyn std::error::Error>> {
+		let mut vec = DynArray::new();
+		vec.push("Caspar Copernicus");
+		vec.push("Janus Jensen");
+		vec.push("Frederik Frederikssen");
+
+		let removed = vec.remove_predicate(|x| x.starts_with("J"))?;
+		assert_eq!(removed, "Janus Jensen");
+
+		assert_eq!(vec.get(0), &"Caspar Copernicus");
+		assert_eq!(vec.get(1), &"Frederik Frederikssen");
+		Ok(())
+	}
+
+	#[test]
+	fn test_growth() {
+		let mut vec = DynArray::new();
+
+		let ceil = 1000;
+
+		for i in 0..ceil {
+			vec.push(i);
+		}
+
+		for i in 0..ceil {
+			assert_eq!(*vec.get(i), i);
+		}
+	}
 }

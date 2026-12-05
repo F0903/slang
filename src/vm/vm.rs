@@ -11,9 +11,7 @@ use crate::{
     error::{Error, Result},
     memory::{GC, Gc, GcPtr, MarkRoots, RootMarker},
     value::{
-        ObjectType,
-        Value,
-        ValueType,
+        ObjectType, Value, ValueType,
         object::{self, Closure, InternedString, NativeFunction, ObjectRef},
     },
 };

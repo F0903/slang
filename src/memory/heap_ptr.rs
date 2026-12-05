@@ -8,7 +8,7 @@ use std::{
 
 use crate::{hashing::Hashable, memory::DropDealloc};
 
-/// A manual version of Box that allocates with the GC.
+/// A manual version of Box. Internally boxes the value and then leaks the box to manage its raw pointer.
 /// SAFETY: This is a wrapper around a NonNull pointer, cloning will only clone the pointer, and not the underlying data.
 pub struct HeapPtr<T: ?Sized> {
     mem: NonNull<T>,

@@ -143,18 +143,16 @@ impl Gc {
             return;
         }
         object.mark();
+        dbg_println!("| MARKED '{}'", object);
 
         let object_type = object.get_type();
         if object_type == ObjectType::NativeFunction || object_type == ObjectType::String {
             // We don't add NativeFunctions to the gray stack, these obviously don't need GC.
             // We also don't add strings, since these are interned and need special treatment.
-            dbg_println!("| MARKED '{}'", object);
             return;
         }
 
         state.gray_stack.push(object);
-
-        dbg_println!("| MARKED '{}'", object);
     }
 
     pub fn mark_value(&self, value: Value) {
@@ -349,42 +347,6 @@ impl Gc {
         ObjectType::Upvalue,
         as_upvalue
     );
-
-    pub(crate) fn reallocate<T>(&self, ptr: *mut u8, old_cap: usize, new_cap: usize) -> *mut u8 {
-        let old_layout = Layout::array::<T>(old_cap).unwrap();
-        let new_layout = Layout::array::<T>(new_cap).unwrap();
-
-        if new_cap == 0 {
-            if !ptr.is_null() {
-                // SAFETY: we just checked that ptr is not null, so we can safely deallocate it.
-                unsafe {
-                    self.deallocate(NonNull::new_unchecked(ptr), old_layout);
-                }
-            }
-            return std::ptr::null_mut();
-        }
-
-        if ptr.is_null() {
-            let nn = self.allocate(new_layout).unwrap();
-            return nn.as_ptr() as *mut u8;
-        }
-
-        if new_cap > old_cap {
-            // SAFETY: we just checked that ptr is not null, so we can safely grow it.
-            let nn = unsafe {
-                self.grow(NonNull::new_unchecked(ptr), old_layout, new_layout)
-                    .unwrap()
-            };
-            nn.as_ptr() as *mut u8
-        } else {
-            // SAFETY: we just checked that ptr is not null, so we can safely shrink it.
-            let nn = unsafe {
-                self.shrink(NonNull::new_unchecked(ptr), old_layout, new_layout)
-                    .unwrap()
-            };
-            nn.as_ptr() as *mut u8
-        }
-    }
 }
 
 unsafe impl Allocator for Gc {

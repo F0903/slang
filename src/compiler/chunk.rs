@@ -14,9 +14,9 @@ pub struct Chunk {
 impl Chunk {
     pub fn new() -> Self {
         Self {
-            code: DynArray::new(),
-            constants: DynArray::new(),
-            line_numbers_map: DynArray::new(), // Change this to some kind of encoding.
+            code: DynArray::default(),
+            constants: DynArray::default(),
+            line_numbers_map: DynArray::default(), // Change this to some kind of encoding.
         }
     }
 

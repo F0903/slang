@@ -11,7 +11,7 @@ use crate::{
 
 #[derive(Debug)]
 pub struct ObjectRef<T> {
-    ///SAFETY: These is guaranteed to live until GC'd, at which point there is no references to the object (hence it was GC'd)
+    ///SAFETY: These is guaranteed to live until GC'd, at which point there is no references to the object (since it was GC'd)
     ptr: NonNull<T>,
     parent: NonNull<Object>,
 }
