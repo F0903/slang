@@ -5,9 +5,7 @@ use std::{
 };
 
 use crate::{
-	dbg_println,
-	memory::GcPtr,
-	value::object::{self, Closure, Function, InternedString, NativeFunction, ObjectRef},
+	dbg_println, memory::gc::GcPtr, value::object::{self, Closure, Function, InternedString, NativeFunction, ObjectRef},
 };
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -28,6 +26,7 @@ pub(crate) union ObjectUnion {
 	pub(crate) upvalue: ManuallyDrop<object::Upvalue>,
 }
 
+// The struct that represents every object in the langauge, from numbers to functions.
 pub struct Object {
 	obj_type: ObjectType,
 	casts: ObjectUnion,
@@ -67,6 +66,7 @@ macro_rules! object_as_fn {
 }
 
 impl Object {
+	// The object constructor function. Returns Self wrapped in a GcPtr as objects are always allocated via the GC.
 	#[inline]
 	pub(crate) fn alloc(
 		obj_type: ObjectType,

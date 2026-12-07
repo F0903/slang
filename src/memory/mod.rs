@@ -1,6 +1,6 @@
-mod gc;
+pub mod gc;
 mod heap_ptr;
+mod stateless_allocator;
 
-pub use gc::{DropDealloc, GC, Gc, GcPtr};
-pub(crate) use gc::{GcScopedRoot, MarkRoots, RootMarker};
 pub(crate) use heap_ptr::HeapPtr;
+pub(crate) use stateless_allocator::StatelessAllocator;

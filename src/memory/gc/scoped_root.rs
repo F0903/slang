@@ -1,15 +1,18 @@
 use std::ops::{Deref, DerefMut};
 
-use crate::{memory::GC, value::object::AsObjectPtr};
+use crate::{value::object::AsObjectPtr, memory::gc::GC};
 
-pub struct GcScopedRoot<T>
+// Wrapper that registers an Object as a root object in its scope.
+// Used as a utility to make sure the GC doesn't accidentally clean up
+// any objects that are being actively created and hasn't yet been registered.
+pub struct ScopedRoot<T>
 where
 	T: AsObjectPtr + Copy,
 {
 	value: T,
 }
 
-impl<T> GcScopedRoot<T>
+impl<T> ScopedRoot<T>
 where
 	T: AsObjectPtr + Copy,
 {
@@ -26,7 +29,7 @@ where
 	}
 }
 
-impl<T> Drop for GcScopedRoot<T>
+impl<T> Drop for ScopedRoot<T>
 where
 	T: AsObjectPtr + Copy,
 {
@@ -36,7 +39,7 @@ where
 	}
 }
 
-impl<T> Deref for GcScopedRoot<T>
+impl<T> Deref for ScopedRoot<T>
 where
 	T: AsObjectPtr + Copy + Deref,
 {
@@ -48,7 +51,7 @@ where
 	}
 }
 
-impl<T> DerefMut for GcScopedRoot<T>
+impl<T> DerefMut for ScopedRoot<T>
 where
 	T: AsObjectPtr + Copy + DerefMut,
 {

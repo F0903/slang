@@ -1,8 +1,5 @@
 use crate::{
-	collections::{DynArray, HashTable},
-	hashing::GlobalHashMethod,
-	memory::{GC, GcScopedRoot},
-	value::object::{InternedString, ObjectRef},
+	collections::{DynArray, HashTable}, hashing::GlobalHashMethod, memory::gc::{GC, ScopedRoot}, value::object::{InternedString, ObjectRef},
 };
 
 #[derive(Debug)]
@@ -38,17 +35,17 @@ impl StringInterner {
 		Ok(string)
 	}
 
-	fn create_string(&mut self, str: &str) -> GcScopedRoot<ObjectRef<InternedString>> {
+	fn create_string(&mut self, str: &str) -> ScopedRoot<ObjectRef<InternedString>> {
 		let new_string = GC.create_string(InternedString::new(str));
 		self.strings.set(new_string.get_object(), ());
 		new_string
 	}
 
-	pub fn make_string(&mut self, str: &str) -> GcScopedRoot<ObjectRef<InternedString>> {
+	pub fn make_string(&mut self, str: &str) -> ScopedRoot<ObjectRef<InternedString>> {
 		self.strings
 			.get_by_str::<GlobalHashMethod>(str)
 			.map(|x| x.key)
-			.map(|string| GcScopedRoot::register(string))
+			.map(|string| ScopedRoot::register(string))
 			.unwrap_or_else(|| self.create_string(str))
 	}
 
@@ -56,7 +53,7 @@ impl StringInterner {
 		&mut self,
 		lhs: ObjectRef<InternedString>,
 		rhs: ObjectRef<InternedString>,
-	) -> GcScopedRoot<ObjectRef<InternedString>> {
+	) -> ScopedRoot<ObjectRef<InternedString>> {
 		let mut new_char_buf = DynArray::new_with_cap(lhs.get_len() + rhs.get_len());
 		new_char_buf.push_array(lhs.get_char_buf());
 		new_char_buf.push_array(rhs.get_char_buf());
