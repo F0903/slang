@@ -1,72 +1,56 @@
 use std::{
-	alloc::Allocator,
-	fmt::{Debug, Display},
-	marker::Unsize,
-	ops::{Deref, DerefMut},
-	ptr::NonNull,
+	alloc::{self}, fmt::{Debug, Display}, marker::Unsize, ops::{Deref, DerefMut}, ptr::NonNull,
 };
 
-use crate::{hashing::Hashable, memory::DropDealloc};
+use crate::{hashing::Hashable, memory::{gc::DropDealloc, stateless_allocator::StatelessAllocator}};
 
 /// A manual version of Box. Internally boxes the value and then leaks the box to manage its raw pointer.
 /// SAFETY: This is a wrapper around a NonNull pointer, cloning will only clone the pointer, and not the underlying data.
-pub struct HeapPtr<T: ?Sized> {
+pub struct HeapPtr<T: ?Sized, A: StatelessAllocator = alloc::Global> {
 	mem: NonNull<T>,
 	#[cfg(debug_assertions)]
 	dealloced: bool,
+	alloc: std::marker::PhantomData<A>
 }
 
-#[allow(dead_code)]
-impl<T> HeapPtr<T>
-where
-	T: Sized,
+impl<T, A: StatelessAllocator> HeapPtr<T, A>
 {
 	#[inline]
 	pub fn alloc(obj: T) -> Self {
-		// Using Box::leak is more efficient than manually allocating due to some internal Rust optimizations.
+		Self::alloc_in(obj, A::INSTANCE)
+	}
+
+	#[inline]
+	fn alloc_in(obj: T, alloc: A) -> Self {
+		let (ptr, _) = Box::into_non_null_with_allocator(Box::new_in(obj, alloc));
 		Self {
 			// SAFETY: This is guaranteed to be non-null, as we are literally creating the Box right here.
-			mem: unsafe { NonNull::new_unchecked(Box::leak(Box::new(obj))) },
+			mem: ptr,
 			#[cfg(debug_assertions)]
 			dealloced: false,
+			alloc: std::marker::PhantomData
 		}
 	}
 
 	/// This will take ownership of the object and return it.
 	/// This makes the underlying value be exposed to the normal drop rules.
 	#[inline]
-	pub fn take(self) -> T {
-		// SAFETY: This is always guaranteed to be non-null.
-		let val = unsafe { *Box::from_raw(self.mem.as_ptr()) };
-		val
-	}
-
-	#[inline]
-	pub fn alloc_in(obj: T, alloc: impl Allocator) -> Self {
-		// Using Box::leak is more efficient than manually allocating due to some internal Rust optimizations.
-		Self {
-			// SAFETY: This is guaranteed to be non-null, as we are literally creating the Box right here.
-			mem: unsafe { NonNull::new_unchecked(Box::leak(Box::new_in(obj, &alloc))) },
-			#[cfg(debug_assertions)]
-			dealloced: false,
-		}
-	}
-
-	/// This will take ownership of the object and return it.
-	/// This makes the underlying value be exposed to the normal drop rules.
-	#[inline]
-	pub fn take_in(self, alloc: impl Allocator) -> T {
+	pub fn take_in(self, alloc: A) -> T {
 		// SAFETY: This is always guaranteed to be non-null.
 		let val = unsafe { *Box::from_raw_in(self.mem.as_ptr(), &alloc) };
 		val
 	}
 }
 
-impl<T> HeapPtr<T>
-where
-	T: ?Sized,
+impl<T: ?Sized, A: StatelessAllocator> HeapPtr<T, A>
 {
+	#[inline]
 	pub fn dealloc(&mut self) {
+		self.dealloc_in(A::INSTANCE);
+	}
+
+	#[inline]
+	pub fn dealloc_in(&mut self, alloc: A) {
 		#[cfg(debug_assertions)]
 		{
 			assert!(!self.dealloced, "Double free detected!");
@@ -75,13 +59,13 @@ where
 		// SAFETY: We are deallocating the memory that we own, and we are guaranteed to have a valid pointer.
 		unsafe {
 			if std::mem::needs_drop::<T>() {
-				drop(Box::from_raw(self.mem.as_ptr()));
+				drop(Box::from_non_null_in(self.mem, alloc));
 			}
 		}
 	}
 
 	#[inline]
-	pub fn dealloc_on_drop(self) -> DropDealloc<T> {
+	pub fn dealloc_on_drop(self) -> DropDealloc<T, A> {
 		DropDealloc::new(self)
 	}
 
@@ -92,6 +76,7 @@ where
 			mem: unsafe { NonNull::new_unchecked(Box::leak(boxed)) },
 			#[cfg(debug_assertions)]
 			dealloced: false,
+			alloc: std::marker::PhantomData
 		}
 	}
 
@@ -101,6 +86,7 @@ where
 			mem: ptr,
 			#[cfg(debug_assertions)]
 			dealloced: false,
+			alloc: std::marker::PhantomData
 		}
 	}
 
@@ -128,7 +114,7 @@ where
 
 	/// Coerce this pointer to a trait object pointer (e.g., GcPtr<dyn Trait>).
 	#[inline]
-	pub fn as_dyn<D: ?Sized>(&self) -> HeapPtr<D>
+	pub fn as_dyn<D: ?Sized>(&self) -> HeapPtr<D, A>
 	where
 		T: Unsize<D>,
 	{
@@ -138,13 +124,12 @@ where
 			mem: self.mem,
 			#[cfg(debug_assertions)]
 			dealloced: self.dealloced,
+			alloc: std::marker::PhantomData
 		}
 	}
 }
 
-impl<T> Clone for HeapPtr<T>
-where
-	T: ?Sized,
+impl<T: ?Sized, A: StatelessAllocator> Clone for HeapPtr<T, A>
 {
 	#[inline]
 	fn clone(&self) -> Self {
@@ -152,15 +137,14 @@ where
 			mem: self.mem,
 			#[cfg(debug_assertions)]
 			dealloced: self.dealloced,
+			alloc: std::marker::PhantomData
 		}
 	}
 }
 
-impl<T> Copy for HeapPtr<T> where T: ?Sized {}
+impl<T: ?Sized, A: StatelessAllocator> Copy for HeapPtr<T, A> {}
 
-impl<T> Display for HeapPtr<T>
-where
-	T: ?Sized + Display + Debug,
+impl<T: ?Sized + Display + Debug, A: StatelessAllocator> Display for HeapPtr<T, A>
 {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		// SAFETY: self.mem is always guaranteed to be non-null and valid.
@@ -168,18 +152,14 @@ where
 	}
 }
 
-impl<T> Debug for HeapPtr<T>
-where
-	T: ?Sized + Debug,
+impl<T: ?Sized + Debug, A: StatelessAllocator> Debug for HeapPtr<T, A>
 {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
 		f.write_fmt(format_args!("{:?} -> {:?}", self.mem, self.mem))
 	}
 }
 
-impl<T> Deref for HeapPtr<T>
-where
-	T: ?Sized,
+impl<T: ?Sized, A: StatelessAllocator> Deref for HeapPtr<T, A>
 {
 	type Target = T;
 
@@ -190,9 +170,7 @@ where
 	}
 }
 
-impl<T> DerefMut for HeapPtr<T>
-where
-	T: ?Sized,
+impl<T: ?Sized, A: StatelessAllocator> DerefMut for HeapPtr<T, A>
 {
 	#[inline]
 	fn deref_mut(&mut self) -> &mut Self::Target {
@@ -201,9 +179,7 @@ where
 	}
 }
 
-impl<T> PartialEq for HeapPtr<T>
-where
-	T: ?Sized,
+impl<T: ?Sized, A: StatelessAllocator> PartialEq for HeapPtr<T, A>
 {
 	#[inline]
 	fn eq(&self, other: &Self) -> bool {
@@ -212,9 +188,7 @@ where
 	}
 }
 
-impl<T> Hashable for HeapPtr<T>
-where
-	T: ?Sized + Hashable,
+impl<T: ?Sized + Hashable, A: StatelessAllocator> Hashable for HeapPtr<T, A>
 {
 	#[inline]
 	fn get_hash(&self) -> u32 {

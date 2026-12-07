@@ -1,6 +1,7 @@
 use std::fmt::Debug;
 
-use crate::memory::{Gc, GcPtr};
+use crate::memory::gc::{Gc, GcPtr};
+
 
 pub(crate) trait MarkRoots {
 	fn mark_roots(&mut self, gc: &Gc);

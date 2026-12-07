@@ -5,9 +5,7 @@ use std::{
 
 use super::object::Object;
 use crate::{
-	error::Error,
-	memory::{GC, GcPtr},
-	value::ObjectType,
+	error::Error, memory::gc::{GC, GcPtr}, value::ObjectType,
 };
 
 macro_rules! value_ctor {

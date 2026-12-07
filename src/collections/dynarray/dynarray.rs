@@ -6,14 +6,12 @@ use std::{
 };
 
 use crate::{
-	collections::DynArrayIter,
-	dbg_println,
-	hashing::{GlobalHashMethod, HashMethod, Hashable},
-	memory::{GC, Gc},
+	collections::DynArrayIter, dbg_println, hashing::{GlobalHashMethod, HashMethod, Hashable}, memory::{StatelessAllocator, gc::{GC, GcAlloc}},
 };
 
+/// SAFETY: This is a simple "dynamic array" with minimal safety. It is up to the user to ensure that the data inside is initialized and valid for reading.
 #[derive(Debug)]
-pub struct DynArray<T, A: Allocator = Global>
+pub struct DynArray<T, A: StatelessAllocator = Global>
 where
 	T: Debug,
 {
@@ -36,48 +34,27 @@ impl<T: Debug> Default for DynArray<T, Global> {
 	}
 }
 
-impl<T: Debug> DynArray<T, Global> {
-	pub const fn new() -> Self {
-		Self::new_in(Global)
-	}
 
-	pub fn new_with_cap(cap: usize) -> Self {
-		Self::new_in_with_cap(cap, Global)
-	}
-
-	pub const fn new_with_init(init_value: T) -> Self {
-		Self::new_in_with_init(init_value, Global)
-	}
-
-	pub fn new_with_cap_and_init(cap: usize, init_value: T) -> Self {
-		Self::new_in_with_cap_and_init(cap, init_value, Global)
-	}
-}
-
-#[allow(dead_code)]
-impl<T: Debug> DynArray<T, &Gc> {
-	pub const fn new_gc() -> Self {
-		Self::new_in(&GC)
-	}
-
-	pub fn new_gc_with_cap(cap: usize) -> Self {
-		Self::new_in_with_cap(cap, &GC)
-	}
-
-	pub const fn new_gc_with_init(init_value: T) -> Self {
-		Self::new_in_with_init(init_value, &GC)
-	}
-
-	pub fn new_gc_with_cap_and_init(cap: usize, init_value: T) -> Self {
-		Self::new_in_with_cap_and_init(cap, init_value, &GC)
-	}
-}
-
-/// SAFETY: This is a simple "dynamic array" with minimal safety. It is up to the user to ensure that the data inside is initialized and valid for reading.
-impl<T, A: Allocator> DynArray<T, A>
+impl<T, A: StatelessAllocator> DynArray<T, A>
 where
 	T: Debug,
 {
+	pub const fn new() -> Self {
+		Self::new_in(A::INSTANCE)
+	}
+
+	pub fn new_with_cap(cap: usize) -> Self {
+		Self::new_in_with_cap(cap, A::INSTANCE)
+	}
+
+	pub const fn new_with_init(init_value: T) -> Self {
+		Self::new_in_with_init(init_value, A::INSTANCE)
+	}
+
+	pub fn new_with_cap_and_init(cap: usize, init_value: T) -> Self {
+		Self::new_in_with_cap_and_init(cap, init_value, A::INSTANCE)
+	}
+
 	pub const fn new_in(alloc: A) -> Self {
 		Self {
 			data: None,
@@ -485,7 +462,7 @@ where
 	}
 }
 
-impl<T: Debug + Clone, A: Allocator + Clone> Clone for DynArray<T, A> {
+impl<T: Debug + Clone, A: StatelessAllocator> Clone for DynArray<T, A> {
 	fn clone(&self) -> Self {
 		let mut new_array = if let Some(init) = &self.init_value {
 			Self::new_in_with_cap_and_init(self.count, init.clone(), self.alloc.clone())
@@ -558,7 +535,7 @@ impl PartialEq for DynArray<u8> {
 	}
 }
 
-impl<T: std::fmt::Debug, A: Allocator> Drop for DynArray<T, A> {
+impl<T: std::fmt::Debug, A: StatelessAllocator> Drop for DynArray<T, A> {
 	fn drop(&mut self) {
 		let data = if let Some(data) = self.data {
 			data
@@ -616,7 +593,7 @@ mod tests {
 
 	#[test]
 	fn test_push() {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 		vec.push("hello");
 		vec.push("world");
 
@@ -626,7 +603,7 @@ mod tests {
 
 	#[test]
 	fn test_pop() {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 		vec.push("hello");
 		vec.push("world");
 
@@ -641,7 +618,7 @@ mod tests {
 
 	#[test]
 	fn test_insert() {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 		vec.push("hello");
 		vec.push("world");
 
@@ -654,7 +631,7 @@ mod tests {
 
 	#[test]
 	fn test_remove_at() {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 		vec.push("hello");
 		vec.push("world");
 
@@ -668,7 +645,7 @@ mod tests {
 
 	#[test]
 	fn test_remove_predicate() -> Result<(), Box<dyn std::error::Error>> {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 		vec.push("Caspar Copernicus");
 		vec.push("Janus Jensen");
 		vec.push("Frederik Frederikssen");
@@ -683,7 +660,7 @@ mod tests {
 
 	#[test]
 	fn test_growth() {
-		let mut vec = DynArray::new();
+		let mut vec = DynArray::<_>::new();
 
 		let ceil = 1000;
 

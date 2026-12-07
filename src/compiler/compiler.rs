@@ -11,7 +11,8 @@ use crate::{
 		scanner::Scanner,
 		token::{Precedence, Token, TokenType},
 	},
-	memory::{GC, GcPtr, GcScopedRoot, HeapPtr},
+	memory::HeapPtr,
+	memory::gc::{GC, GcPtr, ScopedRoot},
 	value::{
 		Value,
 		object::{Function, ObjectRef},
@@ -70,7 +71,7 @@ impl JumpIndecies {
 pub struct Compiler<'src> {
 	source: &'src [u8],
 	scanner: HeapPtr<Scanner<'src>>,
-	current_function: GcScopedRoot<ObjectRef<Function>>,
+	current_function: ScopedRoot<ObjectRef<Function>>,
 	current_function_type: FunctionType,
 	locals: Stack<Local, LOCAL_SLOTS>,
 	upvalues: Stack<Upvalue, UPVALUES_MAX>,

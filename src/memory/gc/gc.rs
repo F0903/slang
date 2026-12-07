@@ -7,10 +7,7 @@ use std::{
 };
 
 use crate::{
-	collections::DynArray,
-	dbg_println,
-	memory::{GcPtr, RootMarker, gc::GcScopedRoot},
-	value::{
+	collections::DynArray, dbg_println, memory::gc::{GcPtr, RootMarker, ScopedRoot}, value::{
 		Object,
 		ObjectType,
 		Value,
@@ -34,7 +31,7 @@ const GC_HEAP_GROW_FACTOR: usize = 2;
 macro_rules! object_ctor {
     ($vis:vis, $name:ident, $variant:ident, $ty:ty, $tag:expr, $cast_method:ident) => {
         #[inline]
-        $vis fn $name(&self, val: $ty) -> GcScopedRoot<ObjectRef<$ty>> {
+        $vis fn $name(&self, val: $ty) -> ScopedRoot<ObjectRef<$ty>> {
             // SAFETY: We are guaranteed to be in a single-threaded context, so we can safely access the state.
             let state = unsafe { self.state.get().as_mut_unchecked() };
             let new_head = Object::alloc(
@@ -45,7 +42,7 @@ macro_rules! object_ctor {
                 state.objects_head,
             );
             let casted_obj = new_head.$cast_method();
-            let rooted_obj = GcScopedRoot::register(casted_obj);
+            let rooted_obj = ScopedRoot::register(casted_obj);
             state.objects_head = Some(new_head);
             rooted_obj
         }
@@ -293,7 +290,7 @@ impl Gc {
 		state.running = false;
 	}
 
-	pub fn make_string(&self, str: &str) -> GcScopedRoot<ObjectRef<InternedString>> {
+	pub fn make_string(&self, str: &str) -> ScopedRoot<ObjectRef<InternedString>> {
 		let state = self.get_state_mut();
 		state.strings.make_string(str)
 	}
@@ -302,7 +299,7 @@ impl Gc {
 		&self,
 		lhs: ObjectRef<InternedString>,
 		rhs: ObjectRef<InternedString>,
-	) -> GcScopedRoot<ObjectRef<InternedString>> {
+	) -> ScopedRoot<ObjectRef<InternedString>> {
 		let state = self.get_state_mut();
 		state.strings.concat_strings(lhs, rhs)
 	}

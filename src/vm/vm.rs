@@ -4,13 +4,7 @@ use super::{callframe::CallFrame, opcode::OpCode};
 #[cfg(debug_assertions)]
 use crate::debug::disassemble_instruction;
 use crate::{
-	collections::{DynArray, HashTable, Stack},
-	compiler::{Compiler, FunctionType},
-	dbg_println,
-	debug::disassemble_chunk,
-	error::{Error, Result},
-	memory::{GC, Gc, GcPtr, MarkRoots, RootMarker},
-	value::{
+	collections::{DynArray, HashTable, Stack}, compiler::{Compiler, FunctionType}, dbg_println, debug::disassemble_chunk, error::{Error, Result}, memory::gc::{GC, Gc, GcPtr, MarkRoots, RootMarker}, value::{
 		ObjectType,
 		Value,
 		ValueType,

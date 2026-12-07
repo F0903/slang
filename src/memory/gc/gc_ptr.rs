@@ -6,18 +6,16 @@ use std::{
 };
 
 use crate::{
-	hashing::Hashable,
-	memory::{DropDealloc, GC, HeapPtr},
-	value::{Object, Value, object::AsObjectPtr},
+	hashing::Hashable, memory::{HeapPtr, gc::{DropDealloc, GcAlloc}}, value::{Object, Value, object::AsObjectPtr},
 };
 
 /// A manual version of Box that allocates with the GC.
+/// All objects in the language are allocated via the GC, and thus wrapped in this.
 /// SAFETY: This is a wrapper around a NonNull pointer, cloning will only clone the pointer, and not the underlying data.
 pub struct GcPtr<T: ?Sized> {
-	inner: HeapPtr<T>,
+	inner: HeapPtr<T, GcAlloc>,
 }
 
-#[allow(dead_code)]
 impl<T> GcPtr<T>
 where
 	T: Sized,
@@ -25,23 +23,24 @@ where
 	#[inline]
 	pub fn alloc(obj: T) -> Self {
 		Self {
-			inner: HeapPtr::alloc_in(obj, &GC),
+			inner: HeapPtr::<T, GcAlloc>::alloc(obj),
 		}
 	}
 
 	/// This will take ownership of the object and return it.
 	/// This makes the underlying value be exposed to the normal drop rules.
+	#[allow(dead_code)]
 	#[inline]
 	pub fn take(self) -> T {
-		self.inner.take_in(&GC)
+		self.inner.take_in(GcAlloc)
 	}
 }
 
-#[allow(dead_code)]
 impl<T> GcPtr<T>
 where
 	T: ?Sized,
 {
+	#[allow(dead_code)]
 	#[inline]
 	pub fn take_box(boxed: Box<T>) -> Self {
 		Self {
@@ -57,12 +56,12 @@ where
 	}
 
 	#[inline]
-	pub(super) fn dealloc(&mut self) {
+	pub(super) fn dealloc(&mut self) where T: Sized {
 		self.inner.dealloc();
 	}
 
 	#[inline]
-	pub fn dealloc_on_drop(self) -> DropDealloc<T> {
+	pub fn dealloc_on_drop(self) -> DropDealloc<T, GcAlloc> {
 		self.inner.dealloc_on_drop()
 	}
 
@@ -71,6 +70,7 @@ where
 		self.inner.get()
 	}
 
+	#[allow(dead_code)]
 	#[inline]
 	pub const fn get_mut(&mut self) -> &mut T {
 		self.inner.get_mut()

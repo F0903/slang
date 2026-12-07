@@ -5,8 +5,7 @@ use std::{
 };
 
 use crate::{
-	memory::GcPtr,
-	value::{Object, Value, object::AsObjectPtr},
+	memory::gc::GcPtr, value::{Object, Value, object::AsObjectPtr},
 };
 
 #[derive(Debug)]
