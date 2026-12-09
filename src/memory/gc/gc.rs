@@ -34,13 +34,17 @@ macro_rules! object_ctor {
         $vis fn $name(&self, val: $ty) -> ScopedRoot<ObjectRef<$ty>> {
             // SAFETY: We are guaranteed to be in a single-threaded context, so we can safely access the state.
             let state = unsafe { self.state.get().as_mut_unchecked() };
-            let new_head = Object::alloc(
+
+            let mut new_head = Object::alloc(
                 $tag,
                 ObjectUnion {
                     $variant: ManuallyDrop::new(val),
                 },
                 state.objects_head,
             );
+            new_head.set_next_object(state.objects_head);
+            state.objects_head = Some(new_head);
+
             let casted_obj = new_head.$cast_method();
             let rooted_obj = ScopedRoot::register(casted_obj);
             state.objects_head = Some(new_head);
