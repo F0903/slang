@@ -270,7 +270,6 @@ impl Gc {
 			marker.mark_roots(self)
 		}
 		for root in state.temp_roots.iter_mut() {
-			root.deref_mut().mark();
 			self.mark_object(*root);
 		}
 
