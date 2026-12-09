@@ -6,7 +6,7 @@ use std::{
 };
 
 use crate::{
-	collections::DynArrayIter, dbg_println, hashing::{GlobalHashMethod, HashMethod, Hashable}, memory::{StatelessAllocator, gc::{GC, GcAlloc}},
+	collections::DynArrayIter, dbg_println, hashing::{GlobalHashMethod, HashMethod, Hashable}, memory::{StatelessAllocator},
 };
 
 /// SAFETY: This is a simple "dynamic array" with minimal safety. It is up to the user to ensure that the data inside is initialized and valid for reading.
