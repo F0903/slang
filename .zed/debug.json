@@ -1,0 +1,58 @@
+// Project-local debug configurations for Zed, converted from .vscode/launch.json.
+// Place this file at .zed/debug.json in the project root.
+// Docs: https://zed.dev/docs/debugger
+[
+	{
+		"label": "Debug executable 'slang' with debug file.",
+		"adapter": "CodeLLDB",
+		"request": "launch",
+		"build": {
+			"command": "cargo",
+			"args": ["build", "--bin=slang", "--package=slang"],
+		},
+		"program": "$ZED_WORKTREE_ROOT/target/debug/slang",
+		"args": ["./test.slang"],
+		"cwd": "$ZED_WORKTREE_ROOT",
+	},
+	{
+		"label": "Debug executable 'slang' with debug file in Release mode.",
+		"adapter": "CodeLLDB",
+		"request": "launch",
+		"build": {
+			"command": "cargo",
+			"args": ["build", "--bin=slang", "--package=slang", "--release"],
+		},
+		"program": "$ZED_WORKTREE_ROOT/target/release/slang",
+		"args": ["./test.slang"],
+		"cwd": "$ZED_WORKTREE_ROOT",
+	},
+	{
+		"label": "Debug executable 'slang' with debug file and stress GC flag.",
+		"adapter": "CodeLLDB",
+		"request": "launch",
+		"build": {
+			"command": "cargo",
+			"args": [
+				"build",
+				"--bin=slang",
+				"--package=slang",
+				"--features=debug_stress_gc",
+			],
+		},
+		"program": "$ZED_WORKTREE_ROOT/target/debug/slang",
+		"args": ["./test.slang"],
+		"cwd": "$ZED_WORKTREE_ROOT",
+	},
+	{
+		"label": "Debug executable 'slang' with REPL",
+		"adapter": "CodeLLDB",
+		"request": "launch",
+		"build": {
+			"command": "cargo",
+			"args": ["build", "--bin=slang", "--package=slang"],
+		},
+		"program": "$ZED_WORKTREE_ROOT/target/debug/slang",
+		"args": [],
+		"cwd": "$ZED_WORKTREE_ROOT",
+	},
+]
