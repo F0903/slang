@@ -45,31 +45,6 @@ impl<T, A: StatelessAllocator> HeapPtr<T, A>
 impl<T: ?Sized, A: StatelessAllocator> HeapPtr<T, A>
 {
 	#[inline]
-	pub fn dealloc(&mut self) {
-		self.dealloc_in(A::INSTANCE);
-	}
-
-	#[inline]
-	pub fn dealloc_in(&mut self, alloc: A) {
-		#[cfg(debug_assertions)]
-		{
-			assert!(!self.dealloced, "Double free detected!");
-			self.dealloced = true;
-		}
-		// SAFETY: We are deallocating the memory that we own, and we are guaranteed to have a valid pointer.
-		unsafe {
-			if std::mem::needs_drop::<T>() {
-				drop(Box::from_non_null_in(self.mem, alloc));
-			}
-		}
-	}
-
-	#[inline]
-	pub fn dealloc_on_drop(self) -> DropDealloc<T, A> {
-		DropDealloc::new(self)
-	}
-
-	#[inline]
 	pub fn take_box(boxed: Box<T>) -> Self {
 		Self {
 			// SAFETY: This is guaranteed to be non-null, as we are literally creating the Box right here.
@@ -91,24 +66,63 @@ impl<T: ?Sized, A: StatelessAllocator> HeapPtr<T, A>
 	}
 
 	#[inline]
+	pub fn dealloc(&mut self) {
+		self.dealloc_in(A::INSTANCE);
+	}
+
+	#[inline]
+	pub fn dealloc_in(&mut self, alloc: A) {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Double free detected!");
+			self.dealloced = true;
+		}
+		// SAFETY: We are deallocating the memory that we own, and we are guaranteed to have a valid pointer.
+		unsafe {
+			drop(Box::from_non_null_in(self.mem, alloc));
+		}
+	}
+
+	#[inline]
+	pub fn dealloc_on_drop(self) -> DropDealloc<T, A> {
+		DropDealloc::new(self)
+	}
+
+	#[inline]
 	pub const fn get(&self) -> &T {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
 		// SAFETY: self.mem is always guaranteed to be non-null and valid.
 		unsafe { self.mem.as_ref() }
 	}
 
 	#[inline]
 	pub const fn get_mut(&mut self) -> &mut T {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
 		// SAFETY: self.mem is always guaranteed to be non-null and valid.
 		unsafe { self.mem.as_mut() }
 	}
 
 	#[inline]
 	pub const fn get_raw(&self) -> NonNull<T> {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
 		self.mem
 	}
 
 	#[inline]
 	pub fn get_address(&self) -> usize {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
 		self.mem.addr().into()
 	}
 
@@ -118,6 +132,11 @@ impl<T: ?Sized, A: StatelessAllocator> HeapPtr<T, A>
 	where
 		T: Unsize<D>,
 	{
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
+
 		// SAFETY: The pointer was originally created from a Box<T> and T: Unsize<D>,
 		// so the conversion is valid (just like Box<T> -> Box<D>).
 		HeapPtr {
@@ -133,6 +152,11 @@ impl<T: ?Sized, A: StatelessAllocator> Clone for HeapPtr<T, A>
 {
 	#[inline]
 	fn clone(&self) -> Self {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
+
 		Self {
 			mem: self.mem,
 			#[cfg(debug_assertions)]
@@ -147,6 +171,11 @@ impl<T: ?Sized, A: StatelessAllocator> Copy for HeapPtr<T, A> {}
 impl<T: ?Sized + Display + Debug, A: StatelessAllocator> Display for HeapPtr<T, A>
 {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
+
 		// SAFETY: self.mem is always guaranteed to be non-null and valid.
 		unsafe { f.write_fmt(format_args!("{:?} -> {}", self.mem, self.mem.as_ref())) }
 	}
@@ -155,6 +184,11 @@ impl<T: ?Sized + Display + Debug, A: StatelessAllocator> Display for HeapPtr<T, 
 impl<T: ?Sized + Debug, A: StatelessAllocator> Debug for HeapPtr<T, A>
 {
 	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		#[cfg(debug_assertions)]
+		{
+			assert!(!self.dealloced, "Use after free detected!");
+		}
+
 		f.write_fmt(format_args!("{:?} -> {:?}", self.mem, self.mem))
 	}
 }
