@@ -1249,6 +1249,8 @@ impl<'src> Compiler<'src> {
 impl Drop for Compiler<'_> {
 	fn drop(&mut self) {
 		dbg_println!("DEBUG COMPILER DROP");
-		self.scanner.dealloc();
+		if self.enclosing_compiler.is_none() {
+			self.scanner.dealloc();
+		}
 	}
 }
