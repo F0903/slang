@@ -219,7 +219,7 @@ impl Gc {
 			if let Some(mut prev) = previous {
 				prev.set_next_object(object);
 			} else {
-				state.objects_head = Some(obj);
+				state.objects_head = object;
 			}
 
 			dbg_println!("|- DEALLOCATING OBJECT");
@@ -271,6 +271,7 @@ impl Gc {
 		}
 		for root in state.temp_roots.iter_mut() {
 			root.deref_mut().mark();
+			self.mark_object(*root);
 		}
 
 		self.trace_gray_objects();
