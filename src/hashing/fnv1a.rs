@@ -4,13 +4,14 @@ use super::HashMethod;
 pub struct FNV1a;
 
 impl HashMethod for FNV1a {
+	const INITIAL: u32 = 2166136261;
+
 	#[inline]
-	fn hash(data: &[u8]) -> u32 {
-		let mut hash = 2166136261u32;
+	fn update(mut state: u32, data: &[u8]) -> u32 {
 		for &byte in data {
-			hash ^= byte as u32;
-			hash = hash.wrapping_mul(16777619);
+			state ^= byte as u32;
+			state = state.wrapping_mul(16777619);
 		}
-		hash
+		state
 	}
 }
