@@ -7,7 +7,8 @@ pub struct UnsafePtrIter<T> {
 }
 
 impl<T> UnsafePtrIter<T> {
-	pub fn new(data: *const T, len: usize) -> Self {
+	/// SAFETY: Remember to ensure that every element of ptr + len is valid!
+	pub unsafe fn new(data: *const T, len: usize) -> Self {
 		Self {
 			data,
 			len,
@@ -19,7 +20,6 @@ impl<T> UnsafePtrIter<T> {
 impl<T: 'static> Iterator for UnsafePtrIter<T> {
 	type Item = &'static T;
 
-	/// SAFETY: Remember to ensure that every element of ptr + len is valid!
 	fn next(&mut self) -> Option<Self::Item> {
 		if self.index >= self.len {
 			return None;
