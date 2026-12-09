@@ -77,7 +77,7 @@ pub struct Compiler<'src> {
 	upvalues: Stack<Upvalue, UPVALUES_MAX>,
 	scope_depth: i32,
 	enclosing_loop: Option<EnclosingLoop>,
-	enclosing_compiler: Option<GcPtr<Compiler<'src>>>,
+	enclosing_compiler: Option<HeapPtr<Compiler<'src>>>,
 	had_error: bool,
 	panic_mode: bool,
 	parse_rule_table: DynArray<ParseRule<'src>>,
@@ -148,10 +148,10 @@ impl<'src> Compiler<'src> {
 	}
 
 	#[inline]
-	fn fork(&mut self, function_type: FunctionType) -> GcPtr<Self> {
-		// SAFETY: self is guaranteed to be valid. Obviously...
-		let self_ptr = GcPtr::from_raw(unsafe { NonNull::new_unchecked(self) });
-		GcPtr::alloc(Self {
+	fn fork(&mut self, function_type: FunctionType) -> HeapPtr<Self> {
+		// SAFETY: self is guaranteed to be valid at this point
+		let self_ptr = HeapPtr::from_raw(unsafe { NonNull::new_unchecked(self) });
+		HeapPtr::alloc(Self {
 			source: self.source,
 			scanner: self.scanner.clone(),
 			current_function: GC.create_function(Function::new(0, Chunk::new(), None, 0)),
@@ -1054,7 +1054,7 @@ impl<'src> Compiler<'src> {
 		self.identifier_constant(&name_token)
 	}
 
-	/// Returns true if the we actually initialized a loca, and false if we are in global scope.
+	/// Returns true if the we actually initialized a local, and false if we are in global scope.
 	fn initialize_local(&mut self) -> bool {
 		// We are not in a local scope, so just return.
 		if self.scope_depth < 1 {
