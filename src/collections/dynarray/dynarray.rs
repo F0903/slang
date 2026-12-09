@@ -156,6 +156,10 @@ where
 		}
 	}
 
+	pub fn push_slice(&mut self, elems: &[T]) {
+		self.push_ptr(elems.as_ptr(), elems.len());
+	}
+
 	pub fn push_ptr(&mut self, val: *const T, count: usize) {
 		if self.capacity < self.count + count {
 			self.grow_array_to(self.count + count);
