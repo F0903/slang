@@ -4,39 +4,14 @@ use super::{callframe::CallFrame, opcode::OpCode};
 #[cfg(debug_assertions)]
 use crate::debug::disassemble_instruction;
 use crate::{
-	collections::{DynArray, HashTable, Stack}, compiler::{Compiler, FunctionType}, dbg_println, debug::disassemble_chunk, error::{Error, Result}, memory::gc::{GC, Gc, GcPtr, MarkRoots, RootMarker}, value::{
-		ObjectType,
-		Value,
-		ValueType,
-		object::{self, Closure, InternedString, NativeFunction, ObjectRef},
-	},
+	collections::{DynArray, HashTable, Stack}, compiler::{Compiler, FunctionType}, dbg_println, debug::disassemble_chunk, error::{Error, Result}, memory::gc::{GC, Gc, GcPtr, MarkRoots, RootMarker, ScopedRoot}, value::{
+		ObjectType, Value, ValueType, object::{self, Closure, Function, InternedString, NativeFunction, ObjectRef},
+	}, vm::object_allocator::ObjectAllocator,
 };
 
 pub const STACK_MAX: usize = 1024;
 pub const MAX_CALLFRAMES: usize = 256;
 
-macro_rules! binary_op_result {
-    ($stack: expr, $op: tt) => {{
-        let b = $stack.pop();
-        let a = $stack.pop();
-        crate::dbg_println!("BINARY_OP: {} {} {}", a, stringify!($op), b);
-        a $op b
-    }};
-}
-
-macro_rules! binary_op_try {
-	($stack: expr, $op: tt) => {{
-		let val = binary_op_result!($stack, $op)?;
-		$stack.push(val);
-	}};
-}
-
-macro_rules! binary_op_from_bool {
-	($stack: expr, $op: tt) => {{
-		let val = binary_op_result!($stack, $op);
-		$stack.push(Value::bool(val));
-	}};
-}
 
 #[derive(Debug)]
 pub struct Vm {
@@ -60,8 +35,8 @@ impl Vm {
 	}
 
 	pub fn register_native_function(&mut self, function: NativeFunction) {
-		let func_name = GC.make_string(&function.name);
-		let func = GC.create_native_function(function);
+		let func_name = self.intern(&function.name);
+		let func = self.alloc_native_function(function);
 		let func_value = func.get_object().upcast().to_value();
 		self.globals.set(func_name.get_object(), func_value);
 	}
@@ -288,10 +263,11 @@ impl Vm {
 			return upvalue_ref;
 		}
 
+		let local_ptr: NonNull<Value> = local.into();
 		let new_upvalue = if let Some(upvalue_ref) = upvalue {
-			GC.create_upvalue(object::Upvalue::new_with_next(local.into(), upvalue_ref))
+			self.alloc_upvalue(object::Upvalue::new_with_next(local_ptr, upvalue_ref))
 		} else {
-			GC.create_upvalue(object::Upvalue::new(local.into()))
+			self.alloc_upvalue(object::Upvalue::new(local_ptr))
 		};
 
 		if previous_upvalue.is_none() {
@@ -317,13 +293,14 @@ impl Vm {
 	}
 
 	pub fn interpret(&mut self, source: &[u8]) -> Result<()> {
-		let mut compiler = Compiler::new(source, FunctionType::Script).dealloc_on_drop();
-
 		// Compile the source code into a Function object
-		let function = compiler
-			.compile()
-			.map_err(|e| Error::CompileTime(e.to_string()))?;
-		let closure = GC.create_closure(Closure::new(function, DynArray::new()));
+		let function = {
+			let mut compiler = Compiler::new(source, FunctionType::Script, self);
+			compiler
+				.compile()
+				.map_err(|e| Error::CompileTime(e.to_string()))?
+		};
+		let closure = self.alloc_closure(Closure::new(function, DynArray::new()));
 
 		// Push the closure onto the stack
 		self.stack.push(closure.get_object().upcast().to_value());
@@ -410,7 +387,7 @@ impl Vm {
 
 					dbg_println!("CLOSURE UPVALUES: {:?}", closure_upvalues);
 					let closure =
-						GC.create_closure(Closure::new(function.clone(), closure_upvalues));
+						self.alloc_closure(Closure::new(function.clone(), closure_upvalues));
 					self.stack.push(closure.get_object().upcast().to_value());
 				}
 				OpCode::Return => {
@@ -533,38 +510,106 @@ impl Vm {
 				OpCode::None => self.stack.push(Value::none()),
 				OpCode::True => self.stack.push(Value::bool(true)),
 				OpCode::False => self.stack.push(Value::bool(false)),
-				OpCode::Is => binary_op_from_bool!(self.stack, ==),
-				OpCode::IsNot => binary_op_from_bool!(self.stack, !=),
-				OpCode::Greater => binary_op_from_bool!(self.stack, >),
-				OpCode::GreaterEqual => binary_op_from_bool!(self.stack, >=),
-				OpCode::Less => binary_op_from_bool!(self.stack, <),
-				OpCode::LessEqual => binary_op_from_bool!(self.stack, <=),
+				OpCode::Is => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} == {}", a, b);
+					self.stack.push(Value::bool(a == b));
+				},
+				OpCode::IsNot => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} != {}", a, b);
+					self.stack.push(Value::bool(a != b));
+				},
+				OpCode::Greater => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} > {}", a, b);
+					self.stack.push(Value::bool(a > b));
+				},
+				OpCode::GreaterEqual => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} >= {}", a, b);
+					self.stack.push(Value::bool(a >= b));
+				},
+				OpCode::Less => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} < {}", a, b);
+					self.stack.push(Value::bool(a < b));
+				},
+				OpCode::LessEqual => {
+					let b = self.stack.pop();
+			        let a = self.stack.pop();
+			        crate::dbg_println!("BINARY_OP: {} <= {}", a, b);
+					self.stack.push(Value::bool(a <= b));
+				},
 				OpCode::Add => {
-					let second = self.stack.pop();
-					let first = self.stack.pop();
-
-					if first.get_type() == ValueType::Object
-						&& second.get_type() == ValueType::Object
-					{
-						return Err(Error::Runtime("Cannot add object types!!".to_owned()));
-					}
-
-					let result = first + second;
-					self.stack.push(result?);
+					let b = self.stack.pop();
+					let a = self.stack.pop();
+					crate::dbg_println!("BINARY_OP: {} + {}", a, b);
+					let result = a.add(b, self)?;
+					self.stack.push(result);
 				}
-				OpCode::Subtract => binary_op_try!(self.stack, -),
-				OpCode::Multiply => binary_op_try!(self.stack, *),
-				OpCode::Divide => binary_op_try!(self.stack, /),
+				OpCode::Subtract => {
+					let b = self.stack.pop();
+					let a = self.stack.pop();
+					crate::dbg_println!("BINARY_OP: {} - {}", a, b);
+					let result = a.sub(b, self)?;
+					self.stack.push(result);
+				},
+				OpCode::Multiply => {
+					let b = self.stack.pop();
+					let a = self.stack.pop();
+					crate::dbg_println!("BINARY_OP: {} * {}", a, b);
+					let result = a.mul(b, self)?;
+					self.stack.push(result);
+				},
+				OpCode::Divide => {
+					let b = self.stack.pop();
+					let a = self.stack.pop();
+					crate::dbg_println!("BINARY_OP: {} / {}", a, b);
+					let result = a.div(b, self)?;
+					self.stack.push(result);
+				},
 				OpCode::Not => {
 					let val = self.stack.pop();
 					self.stack.push(Value::bool(val.is_falsey()));
 				}
 				OpCode::Negate => {
 					let val = self.stack.top_mut_offset(0);
-					*val = (-(*val).clone())?;
+					*val = val.neg()?;
 				}
 			}
 		}
+	}
+}
+
+impl ObjectAllocator for Vm {
+	fn intern(&mut self, s: &str) -> ScopedRoot<ObjectRef<InternedString>> {
+		GC.string_interner().make_string(s)
+	}
+
+	fn concat_strings(&mut self, lhs: &str, rhs: &str) -> ScopedRoot<ObjectRef<InternedString>> {
+    	GC.string_interner().concat_strings(lhs, rhs)
+	}
+
+	fn alloc_function(&mut self, func: Function) -> ScopedRoot<ObjectRef<Function>> {
+		GC.create_function(func)
+	}
+
+	fn alloc_native_function(&mut self, func: NativeFunction) -> ScopedRoot<ObjectRef<NativeFunction>> {
+		GC.create_native_function(func)
+	}
+
+	fn alloc_closure(&mut self, closure: Closure) -> ScopedRoot<ObjectRef<Closure>> {
+    	GC.create_closure(closure)
+	}
+
+	fn alloc_upvalue(&mut self, upvalue: object::Upvalue) -> ScopedRoot<ObjectRef<object::Upvalue>> {
+    	GC.create_upvalue(upvalue)
 	}
 }
 

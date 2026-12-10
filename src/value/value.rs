@@ -1,11 +1,9 @@
 use std::{
 	fmt::{Debug, Display},
-	ops::{Add, Div, Mul, Neg, Sub},
 };
 
 use super::object::Object;
-use crate::{
-	error::Error, memory::gc::{GC, GcPtr}, value::ObjectType,
+use crate::{error::Error, memory::gc::{GcPtr}, value::{ObjectType, object::{InternedString, ObjectRef}}, vm::object_allocator::ObjectAllocator,
 };
 
 macro_rules! value_ctor {
@@ -64,6 +62,11 @@ pub struct Value {
 
 impl Value {
 	#[inline]
+	pub const fn none() -> Self {
+		Self::new(ValueType::None, ValueUnion { bool: false })
+	}
+
+	#[inline]
 	const fn new(value_type: ValueType, casts: ValueUnion) -> Self {
 		Self { value_type, casts }
 	}
@@ -78,32 +81,7 @@ impl Value {
 	value_ctor!(object, object, GcPtr<Object>, ValueType::Object);
 
 	#[inline]
-	pub const fn none() -> Self {
-		Self::new(ValueType::None, ValueUnion { bool: false })
-	}
-
-	value_as_fn!(as_bool, bool, bool, ValueType::Bool);
-	value_as_fn!(as_number, number, f64, ValueType::Number);
-	value_as_fn!(as_object, object, GcPtr<Object>, ValueType::Object);
-}
-
-impl Value {
-	#[inline]
-	pub fn is_falsey(&self) -> bool {
-		match self.value_type {
-			ValueType::Bool => !self.as_bool(),
-			ValueType::Number => self.as_number() == 0.0,
-			ValueType::Object => false, // Objects are always truthy
-			ValueType::None => true,
-		}
-	}
-}
-
-impl Add for Value {
-	type Output = Result<Value, Error>;
-
-	#[inline]
-	fn add(self, rhs: Self) -> Self::Output {
+	pub fn add(self, rhs: Self, alloc: &mut dyn ObjectAllocator) -> Result<Value, Error> {
 		match self.value_type {
 			ValueType::Number => match rhs.value_type {
 				ValueType::Number => Ok(Self::number(self.as_number() + rhs.as_number())),
@@ -125,8 +103,9 @@ impl Add for Value {
 								match rhs_object.get_type() {
 									ObjectType::String => {
 										let rhs_string = rhs_object.as_string();
-										let new_string = GC.concat_strings(self_string, rhs_string);
-										Ok(new_string.get_object().upcast().to_value())
+										let new_string = alloc.concat_strings(self_string.as_str(), rhs_string.as_str());
+										//TODO: this pulls the object out of its ScopedRoot wrapper which could cause a rare nasty GC collect edge case
+										Ok(new_string.get_object().to_value())
 									}
 									_ => Err(Error::Runtime(
 										"Cannot add non-string types to strings!".to_owned(),
@@ -146,13 +125,9 @@ impl Add for Value {
 			ValueType::None => Err(Error::Runtime("Cannot add None types!".to_owned())),
 		}
 	}
-}
-
-impl Sub for Value {
-	type Output = Result<Value, Error>;
 
 	#[inline]
-	fn sub(self, rhs: Self) -> Self::Output {
+	pub fn sub(self, rhs: Self, _alloc: &mut dyn ObjectAllocator) -> Result<Value, Error> {
 		match self.value_type {
 			ValueType::Number => match rhs.value_type {
 				ValueType::Number => Ok(Self::number(self.as_number() - rhs.as_number())),
@@ -165,13 +140,9 @@ impl Sub for Value {
 			ValueType::None => Err(Error::Runtime("Cannot subtract None types!".to_owned())),
 		}
 	}
-}
-
-impl Mul for Value {
-	type Output = Result<Value, Error>;
 
 	#[inline]
-	fn mul(self, rhs: Self) -> Self::Output {
+	pub fn mul(self, rhs: Self, _alloc: &mut dyn ObjectAllocator) -> Result<Value, Error> {
 		match self.value_type {
 			ValueType::Number => match rhs.value_type {
 				ValueType::Number => Ok(Self::number(self.as_number() * rhs.as_number())),
@@ -184,13 +155,9 @@ impl Mul for Value {
 			ValueType::None => Err(Error::Runtime("Cannot multiply None types!".to_owned())),
 		}
 	}
-}
-
-impl Div for Value {
-	type Output = Result<Value, Error>;
 
 	#[inline]
-	fn div(self, rhs: Self) -> Self::Output {
+	pub fn div(self, rhs: Self, _alloc: &mut dyn ObjectAllocator) -> Result<Value, Error> {
 		match self.value_type {
 			ValueType::Number => match rhs.value_type {
 				ValueType::Number => Ok(Self::number(self.as_number() / rhs.as_number())),
@@ -203,18 +170,30 @@ impl Div for Value {
 			ValueType::None => Err(Error::Runtime("Cannot divide None types!".to_owned())),
 		}
 	}
-}
-
-impl Neg for Value {
-	type Output = Result<Value, Error>;
 
 	#[inline]
-	fn neg(self) -> Self::Output {
+	pub fn neg(self) -> Result<Value, Error> {
 		match self.value_type {
 			ValueType::Number => Ok(Self::number(-self.as_number())),
 			ValueType::Bool => Err(Error::Runtime("Cannot negate boolean values!".to_owned())),
 			ValueType::Object => Err(Error::Runtime("Cannot negate Object types!".to_owned())),
 			ValueType::None => Err(Error::Runtime("Cannot negate None types!".to_owned())),
+		}
+	}
+
+	value_as_fn!(as_bool, bool, bool, ValueType::Bool);
+	value_as_fn!(as_number, number, f64, ValueType::Number);
+	value_as_fn!(as_object, object, GcPtr<Object>, ValueType::Object);
+}
+
+impl Value {
+	#[inline]
+	pub fn is_falsey(&self) -> bool {
+		match self.value_type {
+			ValueType::Bool => !self.as_bool(),
+			ValueType::Number => self.as_number() == 0.0,
+			ValueType::Object => false, // Objects are always truthy
+			ValueType::None => true,
 		}
 	}
 }

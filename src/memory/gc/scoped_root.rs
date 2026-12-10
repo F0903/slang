@@ -1,4 +1,4 @@
-use std::ops::{Deref, DerefMut};
+use std::{fmt::Debug, ops::{Deref, DerefMut}};
 
 use crate::{value::object::AsObjectPtr, memory::gc::GC};
 
@@ -58,5 +58,14 @@ where
 	#[inline]
 	fn deref_mut(&mut self) -> &mut Self::Target {
 		self.value.deref_mut()
+	}
+}
+
+impl<T> Debug for ScopedRoot<T>
+where
+	T: AsObjectPtr + Copy + Debug
+{
+	fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+		T::fmt(&self.value, f)
 	}
 }

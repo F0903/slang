@@ -1,23 +1,14 @@
-use std::ptr::NonNull;
-
 use super::{FunctionType, chunk::Chunk, local::Local};
 #[cfg(debug_assertions)]
 use crate::debug::disassemble_chunk;
 use crate::{
-	collections::{DynArray, Stack},
-	compiler::upvalue::Upvalue,
-	dbg_println,
-	lexing::{
+	collections::{DynArray, Stack}, compiler::upvalue::Upvalue, dbg_println, lexing::{
 		scanner::Scanner,
 		token::{Precedence, Token, TokenType},
-	},
-	memory::HeapPtr,
-	memory::gc::{GC, GcPtr, ScopedRoot},
-	value::{
+	}, memory::{HeapPtr, gc::ScopedRoot}, value::{
 		Value,
 		object::{Function, ObjectRef},
-	},
-	vm::opcode::OpCode,
+	}, vm::{object_allocator::ObjectAllocator, opcode::OpCode},
 };
 
 const MAX_FUNCTION_ARITY: u8 = 255; // Maximum number of arguments a function can have.
@@ -27,12 +18,12 @@ const UPVALUES_MAX: usize = 255;
 
 type CompilerResult<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-type ParseFn<'src> = fn(&mut Compiler<'src>, bool);
+type ParseFn<'src, 'heap> = fn(&mut Compiler<'src, 'heap>, bool);
 
 #[derive(Debug, Clone)]
-struct ParseRule<'src> {
-	prefix: Option<ParseFn<'src>>,
-	infix: Option<ParseFn<'src>>,
+struct ParseRule<'src, 'heap> {
+	prefix: Option<ParseFn<'src, 'heap>>,
+	infix: Option<ParseFn<'src, 'heap>>,
 	precedence: Precedence,
 }
 
@@ -68,38 +59,71 @@ impl JumpIndecies {
 	}
 }
 
-pub struct Compiler<'src> {
-	source: &'src [u8],
-	scanner: HeapPtr<Scanner<'src>>,
-	current_function: ScopedRoot<ObjectRef<Function>>,
-	current_function_type: FunctionType,
+#[derive(Debug)]
+struct FunctionState {
+	function: ScopedRoot<ObjectRef<Function>>,
+	function_type: FunctionType,
+
 	locals: Stack<Local, LOCAL_SLOTS>,
 	upvalues: Stack<Upvalue, UPVALUES_MAX>,
+
 	scope_depth: i32,
 	enclosing_loop: Option<EnclosingLoop>,
-	enclosing_compiler: Option<HeapPtr<Compiler<'src>>>,
+
 	had_error: bool,
-	panic_mode: bool,
-	parse_rule_table: DynArray<ParseRule<'src>>,
 }
 
-impl<'src> Compiler<'src> {
-	pub fn new(source: &'src [u8], function_type: FunctionType) -> GcPtr<Self> {
-		let mut locals = Stack::new();
-		locals.push(Local::dummy()); // Reserve first slot as index 0 is used for the "main" function.
+impl FunctionState {
+	fn new(function: ScopedRoot<ObjectRef<Function>>, function_type: FunctionType) -> Self {
+		Self { function, function_type, locals: Stack::new(), upvalues: Stack::new(), scope_depth: 0, enclosing_loop: None, had_error: false }
+	}
+}
 
-		GcPtr::alloc(Self {
+pub struct Compiler<'src, 'heap> {
+	obj_alloc: &'heap mut dyn ObjectAllocator,
+
+	source: &'src [u8],
+	scanner: HeapPtr<Scanner<'src>>,
+
+	function_states: DynArray<FunctionState>,
+
+	had_any_error: bool,
+	panic_mode: bool,
+
+	parse_rule_table: DynArray<ParseRule<'src, 'heap>>,
+}
+
+impl<'src, 'heap> Compiler<'src, 'heap> {
+	pub fn new(source: &'src [u8], function_type: FunctionType, obj_alloc: &'heap mut dyn ObjectAllocator) -> Self {
+		Self {
 			source,
 			scanner: HeapPtr::alloc(Scanner::new(source)),
-			current_function: GC.create_function(Function::new(0, Chunk::new(), None, 0)),
-			current_function_type: function_type,
-			locals,
-			upvalues: Stack::new(),
-			scope_depth: 0,
-			enclosing_loop: None,
-			enclosing_compiler: None,
-			had_error: false,
+
+			function_states: {
+				let mut states = DynArray::new();
+				states.push(FunctionState {
+					function: obj_alloc.alloc_function(Function::new(0, Chunk::new(), None, 0)),
+					function_type,
+
+					locals: {
+						let mut locals = Stack::new();
+						locals.push(Local::dummy()); // Reserve first slot as index 0 is used for the "main" function.
+						locals
+					},
+					upvalues: Stack::new(),
+
+					scope_depth: 0,
+					enclosing_loop: None,
+
+					had_error: false,
+				});
+				states
+			},
+
+			had_any_error: false,
 			panic_mode: false,
+
+			obj_alloc,
 			parse_rule_table: define_parse_rule_table! {
 				// REMEMBER TO ADD EVERY NEW TOKEN HERE
 				TokenType::LeftParen    => {prefix: Some(Self::grouping), infix: Some(Self::call), precedence: Precedence::Call},
@@ -144,41 +168,36 @@ impl<'src> Compiler<'src> {
 				TokenType::Break        => {prefix: None, infix: None, precedence: Precedence::None},
 				TokenType::EOF          => {prefix: None, infix: None, precedence: Precedence::None}
 			},
-		})
+		}
 	}
 
 	#[inline]
-	fn fork(&mut self, function_type: FunctionType) -> HeapPtr<Self> {
-		// SAFETY: self is guaranteed to be valid at this point
-		let self_ptr = HeapPtr::from_raw(unsafe { NonNull::new_unchecked(self) });
-		HeapPtr::alloc(Self {
-			source: self.source,
-			scanner: self.scanner.clone(),
-			current_function: GC.create_function(Function::new(0, Chunk::new(), None, 0)),
-			current_function_type: function_type,
-			locals: Stack::new(),
-			upvalues: Stack::new(),
-			scope_depth: 0,
-			enclosing_loop: None,
-			enclosing_compiler: Some(self_ptr),
-			had_error: false,
-			panic_mode: false,
-			parse_rule_table: self.parse_rule_table.clone(),
-		})
+	fn current_index(&self) -> usize {
+		self.function_states.get_count() - 1
+	}
+
+	#[inline]
+	fn current(&self) -> &FunctionState {
+		self.function_states.get(self.current_index())
+	}
+
+	#[inline]
+	fn current_mut(&mut self) -> &mut FunctionState {
+		self.function_states.get_mut(self.current_index())
 	}
 
 	#[inline]
 	fn get_current_chunk(&self) -> &Chunk {
-		self.current_function.get_chunk()
+		self.current().function.get_chunk()
 	}
 
 	#[inline]
 	fn get_current_chunk_mut(&mut self) -> &mut Chunk {
-		self.current_function.get_chunk_mut()
+		self.current_mut().function.get_chunk_mut()
 	}
 
 	#[inline]
-	fn get_rule(&self, token: TokenType) -> &ParseRule<'src> {
+	fn get_rule(&self, token: TokenType) -> &ParseRule<'src, 'heap> {
 		debug_assert!(
 			self.parse_rule_table.get_count() > token as usize,
 			"Token index out of bounds in parse rule table.\nMight be missing parse rule for newly added tokens.",
@@ -221,7 +240,8 @@ impl<'src> Compiler<'src> {
 
 		print!("{}", msg);
 		print!("\n");
-		self.had_error = true;
+		self.current_mut().had_error = true;
+		self.had_any_error = true;
 	}
 
 	fn error_at_token(&mut self, token: &Token, msg: &str) {
@@ -240,7 +260,8 @@ impl<'src> Compiler<'src> {
 		}
 		print!("{}", msg);
 		print!("\n");
-		self.had_error = true;
+		self.current_mut().had_error = true;
+		self.had_any_error = true;
 	}
 
 	fn error(&mut self, msg: &str) {
@@ -252,8 +273,8 @@ impl<'src> Compiler<'src> {
 	}
 
 	#[inline]
-	pub fn had_error(&self) -> bool {
-		self.had_error
+	pub fn had_any_error(&self) -> bool {
+		self.had_any_error
 	}
 
 	#[inline]
@@ -510,7 +531,7 @@ impl<'src> Compiler<'src> {
 			(name, token.line)
 		};
 
-		let string = GC.make_string(name);
+		let string = self.obj_alloc.intern(name);
 		let value = string.get_object().upcast().to_value();
 		self.emit_constant_with_op(value, line);
 	}
@@ -646,16 +667,16 @@ impl<'src> Compiler<'src> {
 	}
 
 	fn begin_scope(&mut self) {
-		self.scope_depth += 1;
+		self.current_mut().scope_depth += 1;
 	}
 
 	fn end_scope(&mut self) {
-		if self.scope_depth <= 0 {
+		if self.current().scope_depth <= 0 {
 			self.error("Cannot end scope, no scope is open.");
 			return;
 		}
 
-		self.scope_depth -= 1;
+		self.current_mut().scope_depth -= 1;
 		let line = self.get_current_line();
 
 		// Pop all locals in scope
@@ -663,7 +684,7 @@ impl<'src> Compiler<'src> {
 		let mut pop_n = 0;
 
 		//SAFETY: We do not modify the array, and locals are valid for the lifetime of Compiler.
-		for local in unsafe { self.locals.unsafe_bottom_iter() } {
+		for local in unsafe { self.current().locals.unsafe_bottom_iter() } {
 			if local.is_captured() {
 				self.emit_op(OpCode::CloseUpvalue, line);
 			} else {
@@ -672,7 +693,7 @@ impl<'src> Compiler<'src> {
 			pop_n += 1;
 		}
 		for _ in 0..locals_to_pop {
-			self.locals.pop();
+			self.current_mut().locals.pop();
 		}
 
 		if pop_n > 0 {
@@ -734,7 +755,7 @@ impl<'src> Compiler<'src> {
 		let exit_jump = self.emit_jump_backpatch(OpCode::JumpIfFalse);
 		self.emit_op(OpCode::Pop, self.get_current_line());
 
-		self.enclosing_loop = Some(EnclosingLoop {
+		self.current_mut().enclosing_loop = Some(EnclosingLoop {
 			start_jump_index: loop_start,
 			exit_jump_index: exit_jump.instruction_index,
 		});
@@ -747,7 +768,7 @@ impl<'src> Compiler<'src> {
 		self.emit_op(OpCode::Pop, self.get_current_line());
 		self.end_scope();
 
-		self.enclosing_loop = None;
+		self.current_mut().enclosing_loop = None;
 	}
 
 	fn for_statement(&mut self) {
@@ -791,7 +812,7 @@ impl<'src> Compiler<'src> {
 			self.error("Expected '{' after for clauses.");
 		}
 
-		self.enclosing_loop = Some(EnclosingLoop {
+		self.current_mut().enclosing_loop = Some(EnclosingLoop {
 			start_jump_index: loop_start as u32,
 			exit_jump_index: exit_jump.instruction_index as u32,
 		});
@@ -805,11 +826,11 @@ impl<'src> Compiler<'src> {
 		self.emit_op(OpCode::Pop, self.get_current_line());
 		self.end_scope();
 
-		self.enclosing_loop = None;
+		self.current_mut().enclosing_loop = None;
 	}
 
 	fn continue_statement(&mut self) {
-		match self.enclosing_loop.clone() {
+		match self.current().enclosing_loop.clone() {
 			None => {
 				self.error("Cannot use 'continue' outside of a loop.");
 			}
@@ -823,7 +844,7 @@ impl<'src> Compiler<'src> {
 	}
 
 	fn break_statement(&mut self) {
-		match self.enclosing_loop.clone() {
+		match self.current().enclosing_loop.clone() {
 			None => {
 				self.error("Cannot use 'break' outside of a loop.");
 			}
@@ -836,7 +857,7 @@ impl<'src> Compiler<'src> {
 	}
 
 	fn return_statement(&mut self) {
-		if self.current_function_type == FunctionType::Script {
+		if self.current().function_type == FunctionType::Script {
 			self.error("Cannot use 'return' in top-level code.");
 		}
 
@@ -878,14 +899,14 @@ impl<'src> Compiler<'src> {
 	/// Returns the index of the constant.
 	fn identifier_constant(&mut self, name_token: &Token) -> u32 {
 		let lexeme = name_token.lexeme.get_str(self.get_current_source());
-		let string = GC.make_string(lexeme);
+		let string = self.obj_alloc.intern(lexeme);
 		let value = string.get_object().upcast().to_value();
 		self.emit_constant(value)
 	}
 
 	/// Returns None if no local variable with the name is found.
-	fn resolve_local(&mut self, name_token: &Token) -> Option<u16> {
-		for (i, local) in self.locals.bottom_iter().enumerate() {
+	fn resolve_local(&mut self, level: usize, name_token: &Token) -> Option<u16> {
+		for (i, local) in self.function_states.get(level).locals.bottom_iter().enumerate() {
 			let local_name = local.get_name();
 
 			if let None = local_name {
@@ -906,11 +927,11 @@ impl<'src> Compiler<'src> {
 		None
 	}
 
-	fn add_upvalue(&mut self, index: u16, is_local: bool) -> u16 {
-		let last_upvalue_count = self.current_function.get_upvalue_count();
+	fn add_upvalue(&mut self, level: usize, index: u16, is_local: bool) -> u16 {
+		let last_upvalue_count = self.current().function.get_upvalue_count();
 
 		// Check if we already have an upvalue for the variable
-		for (i, upvalue) in self.upvalues.bottom_iter().enumerate() {
+		for (i, upvalue) in self.current().upvalues.bottom_iter().enumerate() {
 			// i will never go above u16::MAX (as currently defined)
 			let i = i as u16;
 			if upvalue.index == i as u16 && upvalue.is_local == is_local {
@@ -923,31 +944,24 @@ impl<'src> Compiler<'src> {
 			return 0;
 		}
 
-		self.upvalues
-			.set_at(last_upvalue_count as usize, Upvalue { is_local, index });
-		self.current_function.increment_upvalue_count(1);
+		let func_state = self.function_states.get_mut(level);
+		func_state.upvalues.set_at(last_upvalue_count as usize, Upvalue { is_local, index });
+		func_state.function.increment_upvalue_count(1);
 		last_upvalue_count
 	}
 
-	fn resolve_upvalue(&mut self, name_token: &Token) -> Option<u16> {
-		match self.enclosing_compiler {
-			Some(mut enclosing) => {
-				if let Some(enclosing_local) = enclosing.resolve_local(name_token) {
-					enclosing
-						.locals
-						.get_mut_at(enclosing_local as usize)
-						.capture();
-					let upvalue = self.add_upvalue(enclosing_local, true);
-					return Some(upvalue);
-				} else if let Some(upvalue) = enclosing.resolve_upvalue(name_token) {
-					let upvalue = self.add_upvalue(upvalue as u16, false);
-					return Some(upvalue);
-				} else {
-					return None;
-				};
-			}
-			_ => None,
+	fn resolve_upvalue(&mut self, level: usize, name_token: &Token) -> Option<u16> {
+		if level == 0 {
+			// If level is 0, we don't need an upvalue.
+			return None;
 		}
+
+		if let Some(local) = self.resolve_local(level - 1, name_token) {
+			self.function_states.get_mut(level - 1).locals.get_mut_at(local as usize).capture();
+			return Some(self.add_upvalue(level, local, true));
+		}
+		let upvalue = self.resolve_upvalue(level - 1, name_token)?;
+		Some(self.add_upvalue(level, upvalue, false))
 	}
 
 	fn named_variable(&mut self, name_token: &Token, can_assign: bool) -> u32 {
@@ -957,14 +971,15 @@ impl<'src> Compiler<'src> {
 			Upvalue,
 		}
 
-		let (slot, get_op, set_op, var_type) = if let Some(slot) = self.resolve_local(&name_token) {
+		let current_func_index = self.current_index();
+		let (slot, get_op, set_op, var_type) = if let Some(slot) = self.resolve_local(current_func_index, &name_token) {
 			(
 				slot as u32,
 				OpCode::GetLocal,
 				OpCode::SetLocal,
 				VariableType::Local,
 			)
-		} else if let Some(upvalue) = self.resolve_upvalue(&name_token) {
+		} else if let Some(upvalue) = self.resolve_upvalue(current_func_index, &name_token) {
 			(
 				upvalue as u32,
 				OpCode::GetUpvalue,
@@ -1023,15 +1038,16 @@ impl<'src> Compiler<'src> {
 	}
 
 	fn add_local(&mut self, name: Token) {
-		if self.locals.count() >= self.locals.stack_size() {
+		let func_state = self.current_mut();
+		if func_state.locals.count() >= func_state.locals.stack_size() {
 			self.error("Cannot add local, too many locals in scope!");
 			return;
 		}
-		self.locals.push(Local::new(name, self.scope_depth));
+		func_state.locals.push(Local::new(name, func_state.scope_depth));
 	}
 
 	fn declare_variable(&mut self) {
-		if self.scope_depth == 0 {
+		if self.current().scope_depth == 0 {
 			return;
 		}
 
@@ -1046,7 +1062,7 @@ impl<'src> Compiler<'src> {
 		self.consume(TokenType::Identifier, error_message);
 
 		self.declare_variable();
-		if self.scope_depth > 0 {
+		if self.current().scope_depth > 0 {
 			return 0;
 		}
 
@@ -1057,12 +1073,13 @@ impl<'src> Compiler<'src> {
 	/// Returns true if the we actually initialized a local, and false if we are in global scope.
 	fn initialize_local(&mut self) -> bool {
 		// We are not in a local scope, so just return.
-		if self.scope_depth < 1 {
+		let scope_depth = self.current().scope_depth;
+		if scope_depth < 1 {
 			return false;
 		}
 
 		dbg_println!("DEFINING LAST DECLARED LOCAL VARIABLE");
-		self.locals.top_mut_offset(0).initialize(self.scope_depth);
+		self.current_mut().locals.top_mut_offset(0).initialize(scope_depth);
 		true
 	}
 
@@ -1118,8 +1135,8 @@ impl<'src> Compiler<'src> {
 	}
 
 	fn function(&mut self, function_type: FunctionType) {
-		//IMPORTANT: We dealloc the compiler when it goes out of scope.
-		let mut compiler = self.fork(function_type).dealloc_on_drop();
+		let function = self.obj_alloc.alloc_function(Function::empty());
+		self.function_states.push(FunctionState::new(function, function_type));
 
 		if function_type != FunctionType::Script {
 			// Since we (the current compiler 'self') hit the fn token, the previous token is the function name.
@@ -1128,62 +1145,62 @@ impl<'src> Compiler<'src> {
 				.get_previous_token()
 				.cloned()
 				.expect("Expected function name token.");
-			let func_name_lexeme = previous_token.lexeme.get_str(&self.source);
-			let func_name = GC.make_string(func_name_lexeme);
-			compiler.current_function.set_name(func_name.get_object());
+			let func_name = self.obj_alloc.intern(previous_token.lexeme.get_str(&self.source));
+			self.current_mut().function.set_name(func_name.get_object());
 		}
 
-		compiler.begin_scope();
-		compiler.consume(TokenType::LeftParen, "Expected '(' after function name.");
-		if !compiler.is_current_token(TokenType::RightParen) {
+		self.begin_scope();
+		self.consume(TokenType::LeftParen, "Expected '(' after function name.");
+		if !self.is_current_token(TokenType::RightParen) {
 			// Loop through parameters seperated by commas
 			loop {
-				if compiler.current_function.get_arity() >= MAX_FUNCTION_ARITY {
-					compiler.error(&format!(
+				if self.current().function.get_arity() >= MAX_FUNCTION_ARITY {
+					self.error(&format!(
 						"Function cannot have more than {} parameters.",
 						MAX_FUNCTION_ARITY
 					));
 				}
-				let constant = compiler.parse_variable("Expected parameter name.");
-				compiler.define_variable(constant);
-				compiler.current_function.increment_arity(1);
-				if !compiler.match_and_advance(TokenType::Comma) {
+				let constant = self.parse_variable("Expected parameter name.");
+				self.define_variable(constant);
+				self.current_mut().function.increment_arity(1);
+				if !self.match_and_advance(TokenType::Comma) {
 					break;
 				}
 			}
 		}
-		compiler.consume(
+		self.consume(
 			TokenType::RightParen,
 			"Expected ')' after function parameters.",
 		);
-		compiler.consume(TokenType::LeftBrace, "Expected '{' before function body.");
-		compiler.block();
+		self.consume(TokenType::LeftBrace, "Expected '{' before function body.");
+		self.block();
+		self.emit_empty_return();
 
-		let compiler_function = compiler.pack_function();
+		let state = self.function_states.pop();
+		let func = state.function;
 
 		#[cfg(debug_assertions)]
 		{
-			println!("COMPILED FUNCTION: {:?}", compiler_function);
-			let chunk_name = match compiler_function.get_name() {
+			println!("COMPILED FUNCTION: {:?}", func);
+			let chunk_name = match func.get_name() {
 				Some(name) => name.as_str().to_owned(),
 				None => "<script>".to_owned(),
 			}
 			.to_owned();
-			disassemble_chunk(compiler_function.get_chunk(), &chunk_name);
+			disassemble_chunk(func.get_chunk(), &chunk_name);
 		}
-		if compiler.had_error() {
+		if state.had_error {
 			self.error(&format!(
 				"Function {} had errors during compilation!",
-				compiler_function
+				func
 					.get_name()
 					.map(|x| x.as_str().to_owned())
 					.unwrap_or("<unknown function>".to_owned())
 			));
 		}
 
-		let function_value = compiler_function.upcast().to_value();
 		let line = self.get_current_line();
-		let constant_index = self.emit_constant(function_value);
+		let constant_index = self.emit_constant(func.get_object().upcast().to_value());
 		if constant_index > u16::MAX as u32 {
 			self.error(&format!(
 				"Too many constants! Cannot define more than {} constants",
@@ -1192,12 +1209,8 @@ impl<'src> Compiler<'src> {
 		}
 		self.emit_op_with_double(OpCode::Closure, constant_index as u16, line);
 
-		let line = self.get_current_line();
-
-		// SAFETY: We can use the unsafe_bottom_iter since it is guaranteed that the upvalues array will outlive this function.
-		let upvalues_iter = unsafe { compiler.upvalues.unsafe_bottom_iter() };
 		let chunk = self.get_current_chunk_mut();
-		for upvalue in upvalues_iter {
+		for upvalue in state.upvalues.bottom_iter() {
 			chunk.write_byte(upvalue.is_local as u8, line);
 			chunk.write_double(upvalue.index, line);
 		}
@@ -1226,31 +1239,24 @@ impl<'src> Compiler<'src> {
 		}
 	}
 
-	fn pack_function(&mut self) -> ObjectRef<Function> {
-		// We always emit an empty return implicitly.
-		self.emit_empty_return();
-		self.current_function.get_object()
-	}
-
 	pub fn compile(&mut self) -> CompilerResult<ObjectRef<Function>> {
 		self.advance();
 		while !self.match_and_advance(TokenType::EOF) {
 			self.declaration();
 		}
 
-		if self.had_error() {
+		if self.had_any_error {
 			Err("Parser encountered errors!".into())
 		} else {
-			Ok(self.pack_function())
+			let func = self.current().function.get_object();
+			Ok(func)
 		}
 	}
 }
 
-impl Drop for Compiler<'_> {
+impl Drop for Compiler<'_, '_> {
 	fn drop(&mut self) {
 		dbg_println!("DEBUG COMPILER DROP");
-		if self.enclosing_compiler.is_none() {
-			self.scanner.dealloc();
-		}
+		self.scanner.dealloc();
 	}
 }

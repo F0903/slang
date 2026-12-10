@@ -202,21 +202,17 @@ impl<V> HashTable<ObjectRef<InternedString>, V>
 where
 	V: std::fmt::Debug + Clone,
 {
-	pub fn get_by_str<H: HashMethod>(
+	pub fn find_string(
 		&mut self,
-		key_name: &str,
+  		hash: u32,
+    	matches: impl Fn(&str) -> bool,
 	) -> Option<&Entry<ObjectRef<InternedString>, V>> {
 		if self.data.get_count() == 0 {
 			return None;
 		}
 
-		let bucket = self.find_bucket(H::hash(key_name.as_bytes()));
-		if let Some(entry) = &bucket.entry {
-			if entry.key.as_str() == key_name {
-				return Some(entry);
-			}
-		}
-		None
+		let bucket = self.find_bucket(hash);
+		bucket.entry.as_ref().filter(|entry| matches(entry.key.as_str()))
 	}
 }
 

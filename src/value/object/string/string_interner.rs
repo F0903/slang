@@ -1,5 +1,5 @@
 use crate::{
-	collections::{DynArray, HashTable}, hashing::GlobalHashMethod, memory::gc::{GC, ScopedRoot}, value::object::{InternedString, ObjectRef},
+	collections::{DynArray, HashTable}, hashing::{GlobalHashMethod, HashMethod}, memory::gc::{GC, ScopedRoot}, value::object::{InternedString, ObjectRef},
 };
 
 #[derive(Debug)]
@@ -43,20 +43,25 @@ impl StringInterner {
 
 	pub fn make_string(&mut self, str: &str) -> ScopedRoot<ObjectRef<InternedString>> {
 		self.strings
-			.get_by_str::<GlobalHashMethod>(str)
+			.find_string(GlobalHashMethod::hash(str.as_bytes()), |k| k == str)
 			.map(|x| x.key)
 			.map(|string| ScopedRoot::register(string))
 			.unwrap_or_else(|| self.create_string(str))
 	}
 
-	pub fn concat_strings(
-		&mut self,
-		lhs: ObjectRef<InternedString>,
-		rhs: ObjectRef<InternedString>,
-	) -> ScopedRoot<ObjectRef<InternedString>> {
-		let mut new_char_buf = DynArray::new_with_cap(lhs.get_len() + rhs.get_len());
-		new_char_buf.push_array(lhs.get_char_buf());
-		new_char_buf.push_array(rhs.get_char_buf());
-		GC.create_string(InternedString::new_raw(new_char_buf))
+	pub fn concat_strings(&mut self, lhs: &str, rhs: &str) -> ScopedRoot<ObjectRef<InternedString>> {
+		let hash = GlobalHashMethod::update(GlobalHashMethod::update(GlobalHashMethod::INITIAL, lhs.as_bytes()), rhs.as_bytes());
+		let len = lhs.len() + rhs.len();
+
+		if let Some(existing) = self.strings.find_string(hash, |k| k.len() == len && k.starts_with(lhs) && k.ends_with(rhs)) {
+			return ScopedRoot::register(existing.key)
+		}
+
+		let mut buf = DynArray::new_with_cap(len);
+		buf.push_slice(lhs.as_bytes());
+		buf.push_slice(rhs.as_bytes());
+		let string = GC.create_string(InternedString::new_raw_with_hash(buf, hash));
+		self.strings.set(string.get_object(), ());
+		string
 	}
 }

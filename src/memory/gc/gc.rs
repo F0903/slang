@@ -2,7 +2,6 @@ use std::{
 	alloc::{Allocator, Layout, System},
 	cell::UnsafeCell,
 	mem::ManuallyDrop,
-	ops::DerefMut,
 	ptr::NonNull,
 };
 
@@ -294,18 +293,9 @@ impl Gc {
 		state.running = false;
 	}
 
-	pub fn make_string(&self, str: &str) -> ScopedRoot<ObjectRef<InternedString>> {
+	pub fn string_interner(&self) -> &mut StringInterner {
 		let state = self.get_state_mut();
-		state.strings.make_string(str)
-	}
-
-	pub fn concat_strings(
-		&self,
-		lhs: ObjectRef<InternedString>,
-		rhs: ObjectRef<InternedString>,
-	) -> ScopedRoot<ObjectRef<InternedString>> {
-		let state = self.get_state_mut();
-		state.strings.concat_strings(lhs, rhs)
+		&mut state.strings
 	}
 
 	object_ctor!(

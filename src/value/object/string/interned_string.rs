@@ -21,6 +21,13 @@ impl InternedString {
 		}
 	}
 
+	pub(super) fn new_raw_with_hash(chars: DynArray<u8>, hash: u32) -> Self {
+		Self {
+			hash,
+			char_buf: chars,
+		}
+	}
+
 	pub(super) fn new(str: &str) -> Self {
 		let hash = GlobalHashMethod::hash(str.as_bytes());
 		Self {

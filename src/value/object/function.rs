@@ -29,6 +29,11 @@ impl Function {
 		}
 	}
 
+	// Convenience function to create an empty function.
+	pub const fn empty() -> Self {
+		Self::new(0, Chunk::new(), None, 0)
+	}
+
 	pub const fn get_arity(&self) -> u8 {
 		self.arity
 	}
